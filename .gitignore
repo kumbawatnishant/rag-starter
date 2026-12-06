@@ -5,7 +5,7 @@ venv/
 .env
 
 # Generated data (index + chunks are reproducible via ingest.py)
-data/processed/*
+# data/processed/*   # committed for Streamlit Cloud deploy
 
 # Models / large downloads
 *.bin
