@@ -1,0 +1,35 @@
+Retrieval-Augmented Generation (RAG) for Beginners
+
+RAG is an AI architecture proposed by Lewis and colleagues at Facebook AI in 2020,
+in the paper "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks".
+It combines two components: a retrieval system that fetches relevant documents from
+an external knowledge base, and a generative language model that writes an answer
+conditioned on those documents.
+
+The core motivation is that large language models hallucinate: they generate
+plausible-sounding but factually wrong statements because their internal knowledge
+is frozen at training time and limited to what appeared in their training data.
+RAG grounds the model in real, retrievable evidence, which reduces hallucinations
+and lets the system answer questions about private or recent data the model never
+saw during training.
+
+A typical RAG pipeline has five stages. First, documents are collected and cleaned.
+Second, documents are split into smaller chunks so that retrieval returns focused
+passages. Third, an embedding model converts each chunk into a dense vector, and
+these vectors are stored in a vector database such as FAISS, Chroma, or Pinecone;
+the database supports semantic similarity search, finding the passages whose vectors
+are closest to the query vector. Fourth, at query time, the user's question is
+embedded and the top-k most similar chunks are retrieved. Fifth, a generative model
+receives the question plus the retrieved context and produces a cited answer.
+
+Popular embedding models include OpenAI's text-embedding-3, BGE models from
+FlagEmbedding, and the small but effective all-MiniLM-L6-v2 from sentence-transformers,
+which runs comfortably on a laptop CPU. Popular local generative models for RAG
+include Llama 3, Phi-3, and Mistral, which can be served locally through tools
+like Ollama or llama.cpp, often in quantized 4-bit form so they fit in consumer RAM.
+
+Evaluation of RAG systems usually measures two things: retrieval quality, such as
+whether the correct evidence appears in the top-k retrieved chunks, and generation
+quality, such as answer faithfulness to the retrieved context. Datasets like SQuAD,
+Natural Questions, and HotpotQA are commonly used to benchmark retrieval, because
+each question comes paired with the exact passage that contains its answer.

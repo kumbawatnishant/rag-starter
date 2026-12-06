@@ -1,0 +1,8 @@
+sentence-transformers>=3.0
+faiss-cpu>=1.8
+numpy>=1.26
+pypdf>=4.0
+requests>=2.31
+tqdm>=4.66
+rank-bm25>=0.2.2
+streamlit>=1.35

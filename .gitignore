@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.env
+
+# Generated data (index + chunks are reproducible via ingest.py)
+data/processed/*
+
+# Models / large downloads
+*.bin
+*.gguf
+
+# OS
+.DS_Store
+Thumbs.db

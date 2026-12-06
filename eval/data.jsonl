@@ -1,0 +1,5 @@
+{"question": "What does RAG combine retrieval with?", "answer_contains": ["generation"]}
+{"question": "Who proposed the original RAG approach?", "answer_contains": ["Lewis", "Facebook AI"]}
+{"question": "What is a vector database used for?", "answer_contains": ["similarity", "semantic"]}
+{"question": "Which embedding model does this project use?", "answer_contains": ["MiniLM"]}
+{"question": "When was the original RAG paper published?", "answer_contains": ["2020"]}
