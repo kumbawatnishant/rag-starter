@@ -152,8 +152,9 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
     if use_llm and openai_key:
         a = ask_openai(prompt, openai_key)
         return a, hits
+    # Extractive fallback: return the full best chunk (no LLM available)
     best = hits[0][0]
-    return best.split(". ")[0].strip() + ".", hits
+    return best.strip(), hits
 
 
 @st.cache_resource
@@ -263,8 +264,9 @@ def main():
                 )
 
             # Answer box (prominent)
+            answer_label = "🤖 LLM Answer" if (use_llm and openai_key) else "📄 Extractive Answer (no LLM key)"
             st.markdown('<div class="answer-box">', unsafe_allow_html=True)
-            st.markdown('<div class="answer-title">Answer</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="answer-title">{answer_label}</div>', unsafe_allow_html=True)
             st.markdown(ans)
             st.markdown('</div>', unsafe_allow_html=True)
 
