@@ -290,12 +290,12 @@ def main():
         # Assistant response
         with st.chat_message("assistant"):
             with st.spinner("Retrieving …"):
-            ans, hits = answer(
-                q, model, index, bm25, chunks, cross_encoder,
-                k=4, threshold=0.05, use_llm=use_llm,
-                openai_key=openai_key if not use_groq else None,
-                groq_key=groq_key if use_groq else None,
-            )
+                ans, hits = answer(
+                    q, model, index, bm25, chunks, cross_encoder,
+                    k=4, threshold=0.05, use_llm=use_llm,
+                    openai_key=openai_key if not use_groq else None,
+                    groq_key=groq_key if use_groq else None,
+                )
 
             # Determine answer source label
             if use_llm and (groq_key or openai_key):
