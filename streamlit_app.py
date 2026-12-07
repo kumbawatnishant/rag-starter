@@ -217,7 +217,7 @@ def main():
                     st.success("Index built! Refresh the page.")
         return
 
-    st.success(f"Loaded {len(chunks)} chunks from {index_path.parent.name}")
+    st.success(f"Loaded {len(chunks)} chunks from data/processed/")
 
     q = st.text_input("Ask a question:", placeholder="e.g. who is nakula?")
     if not q:
