@@ -1,20 +1,11 @@
-"""Streamlit UI for the RAG system.
-
-Run locally:
-    streamlit run streamlit_app.py
-
-Deploy to Streamlit Cloud:
-    1. Push this repo to GitHub (data/processed is gitignored — see README)
-    2. Connect repo at share.streamlit.io
-    3. Add OPENAI_API_KEY to st.secrets for LLM answers (optional)
-"""
+"""Streamlit UI for the RAG system — chat interface with better UX."""
 import os
 import pickle
+import math
 from pathlib import Path
 
 import faiss
 import json
-import numpy as np
 import streamlit as st
 from sentence_transformers import SentenceTransformer, CrossEncoder
 from rank_bm25 import BM25Okapi
@@ -25,7 +16,6 @@ EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 RRF_K = 60
 
-# Honorific normalization
 HONORIFIC_MAP = {
     'shree': 'sri', 'shri': 'sri', 'çri': 'sri', 'śrī': 'sri', 'sree': 'sri',
 }
@@ -92,7 +82,6 @@ def rerank(question, hits, cross_encoder, top_k=4):
         return hits
     pairs = [[question, c] for c, _, _ in hits]
     ce_scores = cross_encoder.predict(pairs)
-    import math
     probs = [1.0 / (1.0 + math.exp(-float(s))) for s in ce_scores]
     reranked = sorted(zip(hits, probs), key=lambda x: x[1], reverse=True)
     return [(c, p) for (c, _, _), p in reranked[:top_k]]
@@ -163,7 +152,6 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
     if use_llm and openai_key:
         a = ask_openai(prompt, openai_key)
         return a, hits
-    # Extractive fallback: best chunk's first sentence
     best = hits[0][0]
     return best.split(". ")[0].strip() + ".", hits
 
@@ -176,7 +164,7 @@ def load_resources():
 
     missing = [p for p in (index_path, chunks_path, bm25_path) if not p.exists()]
     if missing:
-        return None, None, None, None, None, missing
+        return None, None, None, None, None, missing, None
 
     model = SentenceTransformer(EMBED_MODEL)
     cross_encoder = CrossEncoder(RERANK_MODEL)
@@ -184,25 +172,52 @@ def load_resources():
     chunks = json.loads(chunks_path.read_text(encoding="utf-8"))["chunks"]
     with open(bm25_path, "rb") as fh:
         bm25 = pickle.load(fh)
-    return model, cross_encoder, index, chunks, bm25, None
+    return model, cross_encoder, index, chunks, bm25, None, index_path
 
 
 def main():
-    st.set_page_config(page_title="RAG Starter", page_icon="🔍")
-    st.title("🔍 RAG Starter — Ask Your Documents")
+    st.set_page_config(page_title="RAG Starter", page_icon="🔍", layout="wide")
+
+    # Custom CSS for chat styling
+    st.markdown("""
+    <style>
+    .stApp { max-width: 900px; margin: 0 auto; }
+    .stChatMessage { padding: 1rem; border-radius: 0.75rem; margin-bottom: 1rem; }
+    .stChatMessage.user { background-color: #e3f2fd; }
+    .stChatMessage.assistant { background-color: #f5f5f5; }
+    .answer-box {
+        background-color: #ffffff;
+        border: 1px solid #e0e0e0;
+        border-radius: 0.75rem;
+        padding: 1.25rem;
+        margin-top: 1rem;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+    }
+    .answer-title {
+        font-weight: 600;
+        color: #1a73e8;
+        margin-bottom: 0.5rem;
+        font-size: 1.1rem;
+    }
+    .stExpander { margin-top: 1rem; border: 1px solid #e0e0e0; border-radius: 0.75rem; }
+    </style>
+    """, unsafe_allow_html=True)
+
+    st.title("🔍 RAG Starter")
+    st.caption("Ask questions about your documents — hybrid semantic + keyword search with reranking.")
 
     openai_key = st.secrets.get("OPENAI_API_KEY", None) if hasattr(st, "secrets") else None
-    use_llm = st.sidebar.checkbox("Use LLM (needs OPENAI_API_KEY)", value=bool(openai_key))
+    use_llm = st.sidebar.checkbox("Use LLM answers (needs OPENAI_API_KEY)", value=bool(openai_key))
     if use_llm and not openai_key:
         st.sidebar.warning("Add OPENAI_API_KEY to Streamlit secrets for LLM answers.")
         use_llm = False
 
-    model, cross_encoder, index, chunks, bm25, missing = load_resources()
+    model, cross_encoder, index, chunks, bm25, missing, index_path = load_resources()
 
     if missing:
         st.error("Index not found. Build it from your raw documents:")
         st.code("cd rag-starter\npython src/ingest.py")
-        st.info("The `data/raw/` files are in the repo. Run `ingest.py` locally, then upload `data/processed/` (index.faiss, chunks.json, bm25.pkl) as files to this app, or click Build below (takes ~2 minutes).")
+        st.info("The `data/raw/` files are in the repo. Run `ingest.py` locally, then upload `data/processed/` (index.faiss, chunks.json, bm25.pkl) as files to this app.")
         if st.button("🔧 Build index now (runs ingest.py)"):
             import subprocess
             with st.spinner("Building index... this may take 1–2 minutes"):
@@ -217,26 +232,51 @@ def main():
                     st.success("Index built! Refresh the page.")
         return
 
-    st.success(f"Loaded {len(chunks)} chunks from data/processed/")
+    st.sidebar.success(f"Loaded {len(chunks)} document chunks")
+    st.sidebar.divider()
+    if st.sidebar.button("🗑️ Clear chat"):
+        st.session_state.messages = []
+        st.rerun()
 
-    q = st.text_input("Ask a question:", placeholder="e.g. who is nakula?")
-    if not q:
-        return
+    # Initialize chat history
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
 
-    with st.spinner("Retrieving ..."):
-        ans, hits = answer(
-            q, model, index, bm25, chunks, cross_encoder,
-            k=4, threshold=0.05, use_llm=use_llm, openai_key=openai_key,
-        )
+    # Display chat history
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
 
-    st.subheader("Answer")
-    st.write(ans)
+    # Chat input
+    if q := st.chat_input("Ask a question…"):
+        # User message
+        st.session_state.messages.append({"role": "user", "content": q})
+        with st.chat_message("user"):
+            st.markdown(q)
 
-    st.subheader("Retrieved chunks")
-    for i, (c, s) in enumerate(hits):
-        safe = c.encode("ascii", errors="ignore").decode("ascii")
-        with st.expander(f"[{i+1}] score {s:.3f}"):
-            st.write(safe[:500] + ("..." if len(safe) > 500 else ""))
+        # Assistant response
+        with st.chat_message("assistant"):
+            with st.spinner("Retrieving …"):
+                ans, hits = answer(
+                    q, model, index, bm25, chunks, cross_encoder,
+                    k=4, threshold=0.05, use_llm=use_llm, openai_key=openai_key,
+                )
+
+            # Answer box (prominent)
+            st.markdown('<div class="answer-box">', unsafe_allow_html=True)
+            st.markdown('<div class="answer-title">Answer</div>', unsafe_allow_html=True)
+            st.markdown(ans)
+            st.markdown('</div>', unsafe_allow_html=True)
+
+            # Collapsed retrieved chunks
+            if hits:
+                with st.expander("📄 Retrieved sources", expanded=False):
+                    for i, (c, s) in enumerate(hits):
+                        safe = c.encode("ascii", errors="ignore").decode("ascii")
+                        st.markdown(f"**[{i+1}]** (score {s:.3f})")
+                        st.write(safe[:400] + ("..." if len(safe) > 400 else ""))
+
+            st.session_state.messages.append({"role": "assistant", "content": ans})
 
 
 if __name__ == "__main__":
