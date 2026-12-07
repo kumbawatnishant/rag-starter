@@ -126,8 +126,28 @@ def ask_openai(prompt, api_key):
         return f"(OpenAI error: {e})"
 
 
+def ask_groq(prompt, api_key):
+    import requests
+    try:
+        r = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": "llama-3.1-8b-instant",
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.3,
+                "max_tokens": 512,
+            },
+            timeout=60,
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        return f"(Groq error: {e})"
+
+
 def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0.05,
-           use_llm=True, openai_key=None):
+           use_llm=True, openai_key=None, groq_key=None):
     norm_q = normalize_query(question)
     exp_q = expand_query(norm_q)
 
@@ -149,10 +169,16 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
         f"Context:\n{context}\n\nQuestion: {question}\nAnswer:"
     )
 
-    if use_llm and openai_key:
-        a = ask_openai(prompt, openai_key)
-        return a, hits
-    # Extractive fallback: return the full best chunk (no LLM available)
+    if use_llm:
+        if groq_key:
+            a = ask_groq(prompt, groq_key)
+            if not a.startswith("(Groq error"):
+                return a, hits
+        if openai_key:
+            a = ask_openai(prompt, openai_key)
+            if not a.startswith("(OpenAI error"):
+                return a, hits
+    # Extractive fallback
     best = hits[0][0]
     return best.strip(), hits
 
@@ -208,10 +234,16 @@ def main():
     st.caption("Ask questions about your documents — hybrid semantic + keyword search with reranking.")
 
     openai_key = st.secrets.get("OPENAI_API_KEY", None) if hasattr(st, "secrets") else None
-    use_llm = st.sidebar.checkbox("Use LLM answers (needs OPENAI_API_KEY)", value=bool(openai_key))
-    if use_llm and not openai_key:
-        st.sidebar.warning("Add OPENAI_API_KEY to Streamlit secrets for LLM answers.")
+    groq_key = st.secrets.get("GROQ_API_KEY", None) if hasattr(st, "secrets") else None
+    use_llm = st.sidebar.checkbox("Use LLM answers", value=bool(openai_key or groq_key))
+    if use_llm and not (openai_key or groq_key):
+        st.sidebar.warning("Add OPENAI_API_KEY or GROQ_API_KEY to Streamlit secrets.")
         use_llm = False
+    if openai_key and groq_key:
+        llm_choice = st.sidebar.radio("LLM provider", ["Groq (free)", "OpenAI"], index=0)
+        use_groq = llm_choice.startswith("Groq")
+    else:
+        use_groq = bool(groq_key) and not bool(openai_key)
 
     model, cross_encoder, index, chunks, bm25, missing, index_path = load_resources()
 
@@ -258,15 +290,21 @@ def main():
         # Assistant response
         with st.chat_message("assistant"):
             with st.spinner("Retrieving …"):
-                ans, hits = answer(
-                    q, model, index, bm25, chunks, cross_encoder,
-                    k=4, threshold=0.05, use_llm=use_llm, openai_key=openai_key,
-                )
+            ans, hits = answer(
+                q, model, index, bm25, chunks, cross_encoder,
+                k=4, threshold=0.05, use_llm=use_llm,
+                openai_key=openai_key if not use_groq else None,
+                groq_key=groq_key if use_groq else None,
+            )
 
-            # Answer box (prominent)
-            answer_label = "🤖 LLM Answer" if (use_llm and openai_key) else "📄 Extractive Answer (no LLM key)"
+            # Determine answer source label
+            if use_llm and (groq_key or openai_key):
+                provider = "Groq" if use_groq else "OpenAI"
+                label = f"🤖 {provider} LLM Answer"
+            else:
+                label = "📄 Extractive Answer (no LLM key)"
             st.markdown('<div class="answer-box">', unsafe_allow_html=True)
-            st.markdown(f'<div class="answer-title">{answer_label}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="answer-title">{label}</div>', unsafe_allow_html=True)
             st.markdown(ans)
             st.markdown('</div>', unsafe_allow_html=True)
 
