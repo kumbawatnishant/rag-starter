@@ -170,17 +170,23 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
     )
 
     if use_llm:
+        llm_errors = []
         if groq_key:
             a = ask_groq(prompt, groq_key)
             if not a.startswith("(Groq error"):
                 return a, hits, "🤖 Groq LLM Answer"
+            llm_errors.append(a)
         if openai_key:
             a = ask_openai(prompt, openai_key)
             if not a.startswith("(OpenAI error"):
                 return a, hits, "🤖 OpenAI LLM Answer"
-    # Extractive fallback
-    best = hits[0][0]
-    return best.strip(), hits, "📄 Extractive Answer (no LLM key)"
+            llm_errors.append(a)
+    # Extractive fallback: combine all retrieved chunks into a coherent answer
+    best_chunks = [c for c, _ in hits]
+    combined = "\n\n".join(best_chunks)
+    if llm_errors:
+        return f"⚠️ LLM call failed ({llm_errors[0][:100]}). Showing best matching context instead:\n\n{combined}", hits, "📄 Extractive Answer (LLM failed)"
+    return combined, hits, "📄 Extractive Answer (no LLM key)"
 
 
 @st.cache_resource
