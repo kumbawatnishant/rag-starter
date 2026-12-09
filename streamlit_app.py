@@ -173,14 +173,14 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
         if groq_key:
             a = ask_groq(prompt, groq_key)
             if not a.startswith("(Groq error"):
-                return a, hits
+                return a, hits, "🤖 Groq LLM Answer"
         if openai_key:
             a = ask_openai(prompt, openai_key)
             if not a.startswith("(OpenAI error"):
-                return a, hits
+                return a, hits, "🤖 OpenAI LLM Answer"
     # Extractive fallback
     best = hits[0][0]
-    return best.strip(), hits
+    return best.strip(), hits, "📄 Extractive Answer (no LLM key)"
 
 
 @st.cache_resource
@@ -235,15 +235,25 @@ def main():
 
     openai_key = st.secrets.get("OPENAI_API_KEY", None) if hasattr(st, "secrets") else None
     groq_key = st.secrets.get("GROQ_API_KEY", None) if hasattr(st, "secrets") else None
-    use_llm = st.sidebar.checkbox("Use LLM answers", value=bool(openai_key or groq_key))
-    if use_llm and not (openai_key or groq_key):
-        st.sidebar.warning("Add OPENAI_API_KEY or GROQ_API_KEY to Streamlit secrets.")
-        use_llm = False
-    if openai_key and groq_key:
-        llm_choice = st.sidebar.radio("LLM provider", ["Groq (free)", "OpenAI"], index=0)
-        use_groq = llm_choice.startswith("Groq")
+
+    # Show active LLM provider in sidebar
+    if groq_key:
+        st.sidebar.success("🤖 LLM: Groq (free) active")
+        use_groq = True
+        use_llm = True
+    elif openai_key:
+        st.sidebar.success("🤖 LLM: OpenAI active")
+        use_groq = False
+        use_llm = True
     else:
-        use_groq = bool(groq_key) and not bool(openai_key)
+        st.sidebar.info("📄 Extractive mode (no LLM key)")
+        use_groq = False
+        use_llm = False
+
+    use_llm = st.sidebar.checkbox("Enable LLM answers", value=use_llm)
+    if use_llm and not (openai_key or groq_key):
+        st.sidebar.warning("Add OPENAI_API_KEY or GROQ_API_KEY to Streamlit secrets for LLM answers.")
+        use_llm = False
 
     model, cross_encoder, index, chunks, bm25, missing, index_path = load_resources()
 
@@ -271,6 +281,15 @@ def main():
         st.session_state.messages = []
         st.rerun()
 
+    st.sidebar.divider()
+    st.sidebar.caption("LLM status:")
+    if groq_key:
+        st.sidebar.caption("✅ GROQ_API_KEY loaded")
+    elif openai_key:
+        st.sidebar.caption("✅ OPENAI_API_KEY loaded")
+    else:
+        st.sidebar.caption("⚠️ No LLM key — extractive mode")
+
     # Initialize chat history
     if "messages" not in st.session_state:
         st.session_state.messages = []
@@ -290,19 +309,14 @@ def main():
         # Assistant response
         with st.chat_message("assistant"):
             with st.spinner("Retrieving …"):
-                ans, hits = answer(
+                ans, hits, label = answer(
                     q, model, index, bm25, chunks, cross_encoder,
                     k=4, threshold=0.05, use_llm=use_llm,
                     openai_key=openai_key if not use_groq else None,
                     groq_key=groq_key if use_groq else None,
                 )
 
-            # Determine answer source label
-            if use_llm and (groq_key or openai_key):
-                provider = "Groq" if use_groq else "OpenAI"
-                label = f"🤖 {provider} LLM Answer"
-            else:
-                label = "📄 Extractive Answer (no LLM key)"
+            # Answer box (prominent)
             st.markdown('<div class="answer-box">', unsafe_allow_html=True)
             st.markdown(f'<div class="answer-title">{label}</div>', unsafe_allow_html=True)
             st.markdown(ans)
