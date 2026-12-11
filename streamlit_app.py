@@ -106,6 +106,56 @@ def has_entity_overlap(question, hits):
     return False
 
 
+def _clean_api_key(value):
+    if value is None or isinstance(value, dict):
+        return None
+    text = str(value).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    text = "".join(text.split())
+    return text or None
+
+
+def _normalize_secret_name(name):
+    return str(name).rsplit(".", 1)[-1].lower().replace("-", "_").replace(" ", "_")
+
+
+def _secret_items():
+    items = []
+    try:
+        secrets = st.secrets
+        keys = list(secrets.keys())
+    except Exception:
+        return items
+    for key in keys:
+        try:
+            value = secrets[key]
+        except Exception:
+            continue
+        items.append((str(key), value))
+        if isinstance(value, dict):
+            for sub_key, sub_value in value.items():
+                items.append((f"{key}.{sub_key}", sub_value))
+    return items
+
+
+def _find_secret(items, *names):
+    wanted = {_normalize_secret_name(n) for n in names}
+    provider = None
+    for w in wanted:
+        if w.startswith("groq"):
+            provider = "groq"
+        elif w.startswith("openai"):
+            provider = "openai"
+    for key, value in items:
+        norm = _normalize_secret_name(key)
+        if norm in wanted or (provider and provider in norm):
+            cleaned = _clean_api_key(value)
+            if cleaned:
+                return cleaned
+    return None
+
+
 def ask_openai(prompt, api_key):
     import requests
     try:
@@ -155,10 +205,10 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
     hits = rerank(exp_q, candidates, cross_encoder, top_k=k)
 
     if not hits:
-        return "I don't have enough information about that in my knowledge base.", hits
+        return "I don't have enough information about that in my knowledge base.", hits, "📄 No relevant context found"
 
     if hits[0][1] < threshold and not has_entity_overlap(question, hits):
-        return "I don't have enough information about that in my knowledge base.", hits
+        return "I don't have enough information about that in my knowledge base.", hits, "📄 No relevant context found"
 
     context = "\n\n".join(f"[{i+1}] {c}" for i, (c, _) in enumerate(hits))
     prompt = (
@@ -239,14 +289,11 @@ def main():
     st.title("🔍 RAG Starter")
     st.caption("Ask questions about your documents — hybrid semantic + keyword search with reranking.")
 
-    # Load API keys from secrets (support both exact and lowercase variants)
-    openai_key = None
-    groq_key = None
-    try:
-        openai_key = st.secrets.get("OPENAI_API_KEY") or st.secrets.get("openai_api_key")
-        groq_key = st.secrets.get("GROQ_API_KEY") or st.secrets.get("groq_api_key")
-    except Exception:
-        pass
+    # Load API keys from secrets (case/quote tolerant; also check env as fallback)
+    secret_items = _secret_items()
+    secret_names = [k for k, _ in secret_items]
+    openai_key = _find_secret(secret_items, "OPENAI_API_KEY") or _clean_api_key(os.environ.get("OPENAI_API_KEY"))
+    groq_key = _find_secret(secret_items, "GROQ_API_KEY") or _clean_api_key(os.environ.get("GROQ_API_KEY"))
 
     # Show active LLM provider in sidebar
     if groq_key:
@@ -296,12 +343,32 @@ def main():
     st.sidebar.divider()
     st.sidebar.caption("LLM status:")
     if groq_key:
-        st.sidebar.caption(f"✅ GROQ_API_KEY loaded ({groq_key[:8]}...)")
+        st.sidebar.caption(f"✅ GROQ_API_KEY loaded ({groq_key[:4]}… , len {len(groq_key)})")
+        if not groq_key.startswith("gsk_") or len(groq_key) < 20:
+            st.sidebar.warning("⚠️ GROQ_API_KEY looks malformed — paste the full key, not `gsk_...`.")
     elif openai_key:
-        st.sidebar.caption(f"✅ OPENAI_API_KEY loaded ({openai_key[:8]}...)")
+        st.sidebar.caption(f"✅ OPENAI_API_KEY loaded ({openai_key[:4]}… , len {len(openai_key)})")
+        if not openai_key.startswith("sk-") or len(openai_key) < 20:
+            st.sidebar.warning("⚠️ OPENAI_API_KEY looks malformed — paste the full key.")
     else:
         st.sidebar.caption("⚠️ No LLM key — extractive mode")
         st.sidebar.code('GROQ_API_KEY = "gsk_..."', language="toml")
+
+    st.sidebar.caption(f"Secret names visible to this app: {secret_names if secret_names else 'none'}")
+    groq_named = [k for k in secret_names if "groq" in _normalize_secret_name(k)]
+    openai_named = [k for k in secret_names if "openai" in _normalize_secret_name(k)]
+    if groq_named and not groq_key:
+        st.sidebar.warning(f"⚠️ Found `{groq_named[0]}` but its value is empty/invalid — re-paste it.")
+    if openai_named and not openai_key and not groq_key:
+        st.sidebar.warning(f"⚠️ Found `{openai_named[0]}` but its value is empty/invalid — re-paste it.")
+    with st.sidebar.expander("🔍 Secret diagnostics", expanded=False):
+        st.markdown(
+            "Secrets are **per-app**. In Streamlit Cloud open **this** app → "
+            "⋮ → Settings → Secrets, save exactly (quotes required, no `[secrets]` header):\n\n"
+            "`GROQ_API_KEY = \"gsk_...full key...\"`\n\n"
+            "Then Save → ⋮ → Reboot. If the list above is `none`, the key was saved "
+            "to a different app, not saved, or the TOML failed to parse."
+        )
 
     # Initialize chat history
     if "messages" not in st.session_state:
@@ -325,8 +392,8 @@ def main():
                 ans, hits, label = answer(
                     q, model, index, bm25, chunks, cross_encoder,
                     k=4, threshold=0.05, use_llm=use_llm,
-                    openai_key=openai_key if not use_groq else None,
-                    groq_key=groq_key if use_groq else None,
+                    openai_key=openai_key,
+                    groq_key=groq_key,
                 )
 
             # Answer box (prominent)
