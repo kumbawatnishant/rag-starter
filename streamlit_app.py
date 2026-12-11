@@ -169,8 +169,8 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
         f"Context:\n{context}\n\nQuestion: {question}\nAnswer:"
     )
 
+    llm_errors = []
     if use_llm:
-        llm_errors = []
         if groq_key:
             a = ask_groq(prompt, groq_key)
             if not a.startswith("(Groq error"):
@@ -239,8 +239,14 @@ def main():
     st.title("🔍 RAG Starter")
     st.caption("Ask questions about your documents — hybrid semantic + keyword search with reranking.")
 
-    openai_key = st.secrets.get("OPENAI_API_KEY", None) if hasattr(st, "secrets") else None
-    groq_key = st.secrets.get("GROQ_API_KEY", None) if hasattr(st, "secrets") else None
+    # Load API keys from secrets (support both exact and lowercase variants)
+    openai_key = None
+    groq_key = None
+    try:
+        openai_key = st.secrets.get("OPENAI_API_KEY") or st.secrets.get("openai_api_key")
+        groq_key = st.secrets.get("GROQ_API_KEY") or st.secrets.get("groq_api_key")
+    except Exception:
+        pass
 
     # Show active LLM provider in sidebar
     if groq_key:
@@ -290,11 +296,12 @@ def main():
     st.sidebar.divider()
     st.sidebar.caption("LLM status:")
     if groq_key:
-        st.sidebar.caption("✅ GROQ_API_KEY loaded")
+        st.sidebar.caption(f"✅ GROQ_API_KEY loaded ({groq_key[:8]}...)")
     elif openai_key:
-        st.sidebar.caption("✅ OPENAI_API_KEY loaded")
+        st.sidebar.caption(f"✅ OPENAI_API_KEY loaded ({openai_key[:8]}...)")
     else:
         st.sidebar.caption("⚠️ No LLM key — extractive mode")
+        st.sidebar.code('GROQ_API_KEY = "gsk_..."', language="toml")
 
     # Initialize chat history
     if "messages" not in st.session_state:
