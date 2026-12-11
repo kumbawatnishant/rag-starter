@@ -16,6 +16,19 @@ EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 RRF_K = 60
 
+# Groq retired llama-3.1-8b-instant / llama-3.3-70b-versatile for free and
+# developer tiers on 2026-08-16 (HTTP 404 model_not_found thereafter).
+# Recommended replacements: openai/gpt-oss-20b (fast, free) then 120b.
+# Override anytime with a GROQ_MODEL secret/env var; retired IDs auto-remap.
+GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+DEPRECATED_GROQ_MODELS = {
+    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "qwen/qwen3.6-27b": "openai/gpt-oss-120b",
+    "qwen/qwen3-32b": "openai/gpt-oss-120b",
+    "meta-llama/llama-4-scout-17b-16e-instruct": "openai/gpt-oss-120b",
+}
+
 HONORIFIC_MAP = {
     'shree': 'sri', 'shri': 'sri', 'çri': 'sri', 'śrī': 'sri', 'sree': 'sri',
 }
@@ -156,6 +169,43 @@ def _find_secret(items, *names):
     return None
 
 
+def _find_secret_exact(items, name):
+    wanted = _normalize_secret_name(name)
+    for key, value in items:
+        if _normalize_secret_name(key) == wanted:
+            cleaned = _clean_api_key(value)
+            if cleaned:
+                return cleaned
+    return None
+
+
+def _resolve_groq_models(configured=None):
+    """Ordered Groq models to try. Retired IDs are remapped, never sent."""
+    models = []
+    remapped = None
+    if configured:
+        configured = configured.strip()
+        if configured in DEPRECATED_GROQ_MODELS:
+            remapped = DEPRECATED_GROQ_MODELS[configured]
+            models.append(remapped)
+        else:
+            models.append(configured)
+    for m in GROQ_FALLBACK_MODELS:
+        if m not in models:
+            models.append(m)
+    return models, remapped
+
+
+def _http_error_detail(r):
+    try:
+        err = r.json().get("error", {})
+        msg = err.get("message") or r.text[:200]
+        code = err.get("code")
+        return f"HTTP {r.status_code} {code + ': ' if code else ''}{msg}"
+    except Exception:
+        return f"HTTP {r.status_code}: {r.text[:200]}"
+
+
 def ask_openai(prompt, api_key):
     import requests
     try:
@@ -170,34 +220,96 @@ def ask_openai(prompt, api_key):
             },
             timeout=60,
         )
-        r.raise_for_status()
+        if not r.ok:
+            return f"(OpenAI error: {_http_error_detail(r)})"
         return r.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
         return f"(OpenAI error: {e})"
 
 
-def ask_groq(prompt, api_key):
+def ask_groq(prompt, api_key, models=None):
+    """Try each Groq model in order. Returns (text_or_error, model_tried).
+
+    404 model_not_found / 429 -> next model; 401 (bad key) -> stop, retrying
+    with another model cannot fix credentials. max_tokens is raised because
+    gpt-oss spends tokens on internal reasoning before the visible answer.
+    """
     import requests
-    try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": "llama-3.1-8b-instant",
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.3,
-                "max_tokens": 512,
-            },
-            timeout=60,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        return f"(Groq error: {e})"
+    if isinstance(models, str):
+        models = [models]
+    models = models or GROQ_FALLBACK_MODELS
+    last_model = models[0]
+    last_error = "(Groq error: no model tried)"
+    for model in models:
+        last_model = model
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.3,
+                    "max_tokens": 1024,
+                },
+                timeout=60,
+            )
+        except Exception as e:
+            last_error = f"(Groq error: {e})"
+            continue
+        if r.ok:
+            content = (r.json().get("choices") or [{}])[0].get("message", {}).get("content") or ""
+            if content.strip():
+                return content.strip(), model
+            last_error = f"(Groq error: empty content from model={model})"
+            continue
+        detail = _http_error_detail(r)
+        last_error = f"(Groq error: {detail} model={model})"
+        if r.status_code in (401, 403):
+            break
+        if r.status_code in (404, 429):
+            continue
+        break
+    return last_error, last_model
+
+
+def extractive_answer(question, hits, max_sentences=3):
+    """No-LLM fallback: most relevant sentences only, not whole chunks.
+
+    Scores each sentence by overlap with the question's content words
+    (with a small penalty for lower-ranked hits), keeps the best few
+    in document order. Full chunks remain under 'Retrieved sources'.
+    """
+    import re
+    stop = {'the', 'a', 'an', 'is', 'are', 'was', 'were', 'who', 'what', 'where',
+            'when', 'why', 'how', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for',
+            'with', 'by', 'from', 'as', 'be', 'been', 'being', 'have', 'has', 'had',
+            'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might',
+            'must', 'shall', 'can', 'need', 'dare', 'used', 'i', 'you', 'he', 'she',
+            'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his',
+            'its', 'our', 'their', 'mine', 'yours', 'hers', 'ours', 'theirs'}
+    q_words = {w.strip('?.,;:!"()').lower() for w in question.split()} - stop
+    scored = []
+    for rank, (chunk, _score) in enumerate(hits):
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", chunk) if s.strip()]
+        for pos, sent in enumerate(sentences):
+            words = {w.strip('?.,;:!"()[]').lower() for w in sent.split()}
+            overlap = len(q_words & words)
+            scored.append((overlap * 10 - rank * 2 - pos * 0.1, rank, pos, sent))
+    if not scored:
+        return re.split(r"(?<=[.!?])\s+", hits[0][0])[0].strip() + "."
+    scored.sort(key=lambda x: x[0], reverse=True)
+    chosen = sorted(scored[:max_sentences], key=lambda x: (x[2] if x[1] == 0 else 100 + x[1], x[2]))
+    seen, out = set(), []
+    for _s, _r, _p, sent in chosen:
+        if sent not in seen:
+            seen.add(sent)
+            out.append(sent if sent.endswith((".", "!", "?")) else sent + ".")
+    return " ".join(out)[:800]
 
 
 def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0.05,
-           use_llm=True, openai_key=None, groq_key=None):
+           use_llm=True, openai_key=None, groq_key=None, groq_models=None):
     norm_q = normalize_query(question)
     exp_q = expand_query(norm_q)
 
@@ -214,7 +326,15 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
     prompt = (
         "You are a helpful assistant. Answer using ONLY the context below.\n"
         f"There are exactly {len(hits)} numbered contexts. Cite ONLY numbers 1-{len(hits)}.\n"
-        "Always provide a complete sentence.\n"
+        "Structure the answer like this:\n"
+        "1. First sentence(s): a direct answer to the question, synthesised in your "
+        "own words (e.g. for 'who is X': identity, family/role and key traits "
+        "mentioned in the context). Do NOT copy-paste context passages verbatim "
+        "and never dump the chunks.\n"
+        "2. Then at most 2-3 short supporting sentences or bullets, each ending "
+        "with its citation like [1].\n"
+        "Keep the whole answer under 150 words unless the question asks for detail. "
+        "Ignore context passages that do not relate to the question.\n"
         "If the answer is not in the context, say you don't know.\n\n"
         f"Context:\n{context}\n\nQuestion: {question}\nAnswer:"
     )
@@ -222,21 +342,21 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
     llm_errors = []
     if use_llm:
         if groq_key:
-            a = ask_groq(prompt, groq_key)
+            a, used_model = ask_groq(prompt, groq_key, models=groq_models)
             if not a.startswith("(Groq error"):
-                return a, hits, "🤖 Groq LLM Answer"
+                return a, hits, f"🤖 Groq LLM Answer ({used_model})"
             llm_errors.append(a)
         if openai_key:
             a = ask_openai(prompt, openai_key)
             if not a.startswith("(OpenAI error"):
                 return a, hits, "🤖 OpenAI LLM Answer"
             llm_errors.append(a)
-    # Extractive fallback: combine all retrieved chunks into a coherent answer
-    best_chunks = [c for c, _ in hits]
-    combined = "\n\n".join(best_chunks)
+    # Extractive fallback: best-matching sentences only — full chunks stay
+    # under "Retrieved sources", they are not the answer.
+    best = extractive_answer(question, hits)
     if llm_errors:
-        return f"⚠️ LLM call failed ({llm_errors[0][:100]}). Showing best matching context instead:\n\n{combined}", hits, "📄 Extractive Answer (LLM failed)"
-    return combined, hits, "📄 Extractive Answer (no LLM key)"
+        return f"⚠️ LLM unavailable ({llm_errors[0][:200]}). Showing the best-matching passage instead:\n\n{best}", hits, "📄 Extractive Answer (LLM failed)"
+    return best, hits, "📄 Extractive Answer (no LLM key)"
 
 
 @st.cache_resource
@@ -294,10 +414,22 @@ def main():
     secret_names = [k for k, _ in secret_items]
     openai_key = _find_secret(secret_items, "OPENAI_API_KEY") or _clean_api_key(os.environ.get("OPENAI_API_KEY"))
     groq_key = _find_secret(secret_items, "GROQ_API_KEY") or _clean_api_key(os.environ.get("GROQ_API_KEY"))
+    # Exact-name lookup only: the fuzzy _find_secret would return the API key
+    # itself for a "groq*" name. Retired model IDs are remapped, never sent.
+    configured_groq_model = _find_secret_exact(secret_items, "GROQ_MODEL") or _clean_api_key(os.environ.get("GROQ_MODEL"))
+    groq_models, groq_remapped_from = _resolve_groq_models(configured_groq_model)
+    groq_model = groq_models[0]
 
     # Show active LLM provider in sidebar
     if groq_key:
         st.sidebar.success("🤖 LLM: Groq (free) active")
+        st.sidebar.caption(f"Groq model: `{groq_model}`")
+        if groq_remapped_from:
+            st.sidebar.warning(
+                f"⚠️ Configured Groq model `{configured_groq_model}` was retired by Groq "
+                f"(2026-08-16) — auto-remapped to `{groq_remapped_from}`. "
+                "Remove/update `GROQ_MODEL` in secrets to silence this."
+            )
         use_groq = True
         use_llm = True
     elif openai_key:
@@ -394,6 +526,7 @@ def main():
                     k=4, threshold=0.05, use_llm=use_llm,
                     openai_key=openai_key,
                     groq_key=groq_key,
+                    groq_models=groq_models,
                 )
 
             # Answer box (prominent)
@@ -410,7 +543,7 @@ def main():
                         st.markdown(f"**[{i+1}]** (score {s:.3f})")
                         st.write(safe[:400] + ("..." if len(safe) > 400 else ""))
 
-            st.session_state.messages.append({"role": "assistant", "content": ans})
+            st.session_state.messages.append({"role": "assistant", "content": f"**{label}**\n\n{ans}"})
 
 
 if __name__ == "__main__":
