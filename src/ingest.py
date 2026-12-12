@@ -6,6 +6,7 @@ Run:  python src/ingest.py
 import argparse
 import json
 import pickle
+import re
 from pathlib import Path
 
 import faiss
@@ -29,11 +30,76 @@ PDF_ENCODING_FIXES = {
     'å': 'a', 'î': 'i', 'ˆ': 'I', 'µ': 'm', '≠': 'n',
 }
 
+BOOK_METADATA = {
+    "Bhagavad-gita-Swami-BG-Narasingha.pdf": {
+        "source": "Bhagavad Gita",
+        "base_url": "https://vedabase.io/en/library/bg/",
+    },
+    "Mahabharata (Unabridged in English).pdf": {
+        "source": "Mahabharata",
+        "base_url": "https://vedabase.io/en/library/mahabharata/",
+    },
+    "Valmiki-Ramayana-Eng-Translation-Griffith.pdf": {
+        "source": "Ramayana",
+        "base_url": "https://vedabase.io/en/library/ramayana/",
+    },
+}
+
 
 def fix_encoding(text: str) -> str:
     for wrong, right in PDF_ENCODING_FIXES.items():
         text = text.replace(wrong, right)
     return text
+
+
+def extract_chapter(text: str) -> str | None:
+    """Extract chapter number/name from text."""
+    patterns = [
+        r'CHAPTER\s+(\d+)',
+        r'Chapter\s+(\d+)',
+        r'chapter\s+(\d+)',
+        r'(\d+)\.\s*[A-Z][a-z]+',
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return f"Chapter {match.group(1)}"
+    return None
+
+
+def extract_verse(text: str) -> str | None:
+    """Extract verse number from text."""
+    patterns = [
+        r'VERSE\s+(\d+)',
+        r'Verse\s+(\d+)',
+        r'verse\s+(\d+)',
+        r'(\d+)\.\s*\d+',
+        r'Text\s+(\d+)',
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return None
+
+
+def build_source_url(source: str, chapter: str | None, verse: str | None) -> str | None:
+    """Build URL to original text online."""
+    if source == "Bhagavad Gita" and chapter:
+        ch_num = re.search(r'(\d+)', chapter)
+        if ch_num and verse:
+            return f"https://vedabase.io/en/library/bg/{ch_num.group(1)}/{verse}/"
+        elif ch_num:
+            return f"https://vedabase.io/en/library/bg/{ch_num.group(1)}/"
+    elif source == "Mahabharata" and chapter:
+        ch_num = re.search(r'(\d+)', chapter)
+        if ch_num:
+            return f"https://vedabase.io/en/library/mahabharata/{ch_num.group(1)}/"
+    elif source == "Ramayana" and chapter:
+        ch_num = re.search(r'(\d+)', chapter)
+        if ch_num:
+            return f"https://vedabase.io/en/library/ramayana/{ch_num.group(1)}/"
+    return None
 
 
 def read_file(path: Path) -> str:
@@ -49,7 +115,6 @@ def read_file(path: Path) -> str:
 
 def chunk_text(text: str, chunk_size: int = 500, overlap: int = 100):
     """Split on sentence boundaries, not mid-word."""
-    import re
     sentences = re.split(r'(?<=[.!?])\s+', text)
     chunks, current = [], ""
     for s in sentences:
@@ -85,9 +150,23 @@ def main():
         text = read_file(f)
         chunks = chunk_text(text, args.chunk_size, args.overlap)
         print(f"  {f.name}: {len(chunks)} chunks")
+        
+        book_meta = BOOK_METADATA.get(f.name, {"source": f.name, "base_url": ""})
+        
         for i, c in enumerate(chunks):
             all_chunks.append(c)
-            meta.append({"doc": f.name, "chunk_id": i})
+            chapter = extract_chapter(c)
+            verse = extract_verse(c)
+            source_url = build_source_url(book_meta["source"], chapter, verse)
+            
+            meta.append({
+                "doc": f.name,
+                "chunk_id": i,
+                "source": book_meta["source"],
+                "chapter": chapter,
+                "verse": verse,
+                "url": source_url,
+            })
 
     print(f"Embedding {len(all_chunks)} chunks on CPU ...")
     embeddings = model.encode(all_chunks, show_progress_bar=True,

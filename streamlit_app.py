@@ -2,10 +2,12 @@
 import os
 import pickle
 import math
+import json
+import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import faiss
-import json
 import streamlit as st
 from sentence_transformers import SentenceTransformer, CrossEncoder
 from rank_bm25 import BM25Okapi
@@ -97,7 +99,7 @@ def rerank(question, hits, cross_encoder, top_k=4):
     ce_scores = cross_encoder.predict(pairs)
     probs = [1.0 / (1.0 + math.exp(-float(s))) for s in ce_scores]
     reranked = sorted(zip(hits, probs), key=lambda x: x[1], reverse=True)
-    return [(c, p) for (c, _, _), p in reranked[:top_k]]
+    return [(c, p, idx) for (c, _, idx), p in reranked[:top_k]]
 
 
 def has_entity_overlap(question, hits):
@@ -112,7 +114,7 @@ def has_entity_overlap(question, hits):
     q_words = q_words - stop
     if not q_words:
         return False
-    for c, _ in hits:
+    for c, _, _ in hits:
         c_words = set(c.lower().split())
         if q_words & c_words:
             return True
@@ -308,22 +310,15 @@ def extractive_answer(question, hits, max_sentences=3):
     return " ".join(out)[:800]
 
 
-def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0.05,
-           use_llm=True, openai_key=None, groq_key=None, groq_models=None):
-    norm_q = normalize_query(question)
-    exp_q = expand_query(norm_q)
+def build_prompt(question, hits, history=None):
+    context = "\n\n".join(f"[{i+1}] {c}" for i, (c, _, _) in enumerate(hits))
 
-    candidates = hybrid_retrieve(exp_q, model, index, bm25, chunks, k=20)
-    hits = rerank(exp_q, candidates, cross_encoder, top_k=k)
+    history_text = ""
+    if history:
+        history_text = "\n".join(f"User: {h['q']}\nAssistant: {h['a']}" for h in history[-3:])
+        history_text = "Previous conversation:\n" + history_text + "\n\n"
 
-    if not hits:
-        return "I don't have enough information about that in my knowledge base.", hits, "📄 No relevant context found"
-
-    if hits[0][1] < threshold and not has_entity_overlap(question, hits):
-        return "I don't have enough information about that in my knowledge base.", hits, "📄 No relevant context found"
-
-    context = "\n\n".join(f"[{i+1}] {c}" for i, (c, _) in enumerate(hits))
-    prompt = (
+    return (
         "You are a helpful assistant. Answer using ONLY the context below.\n"
         f"There are exactly {len(hits)} numbered contexts. Cite ONLY numbers 1-{len(hits)}.\n"
         "Structure the answer like this:\n"
@@ -336,27 +331,86 @@ def answer(question, model, index, bm25, chunks, cross_encoder, k=4, threshold=0
         "Keep the whole answer under 150 words unless the question asks for detail. "
         "Ignore context passages that do not relate to the question.\n"
         "If the answer is not in the context, say you don't know.\n\n"
+        f"{history_text}"
         f"Context:\n{context}\n\nQuestion: {question}\nAnswer:"
     )
+
+
+def answer(question, model, index, bm25, chunks, meta, cross_encoder, k=4, threshold=0.05,
+           use_llm=True, openai_key=None, groq_key=None, groq_models=None, history=None):
+    norm_q = normalize_query(question)
+    exp_q = expand_query(norm_q)
+
+    candidates = hybrid_retrieve(exp_q, model, index, bm25, chunks, k=20)
+    hits = rerank(exp_q, candidates, cross_encoder, top_k=k)
+
+    if not hits:
+        return "I don't have enough information about that in my knowledge base.", hits, "📄 No relevant context found", 0.0
+
+    if hits[0][1] < threshold and not has_entity_overlap(question, hits):
+        return "I don't have enough information about that in my knowledge base.", hits, "📄 No relevant context found", hits[0][1] if hits else 0.0
+
+    prompt = build_prompt(question, hits, history=history)
 
     llm_errors = []
     if use_llm:
         if groq_key:
             a, used_model = ask_groq(prompt, groq_key, models=groq_models)
             if not a.startswith("(Groq error"):
-                return a, hits, f"🤖 Groq LLM Answer ({used_model})"
+                return a, hits, f"🤖 Groq LLM Answer ({used_model})", hits[0][1]
             llm_errors.append(a)
         if openai_key:
             a = ask_openai(prompt, openai_key)
             if not a.startswith("(OpenAI error"):
-                return a, hits, "🤖 OpenAI LLM Answer"
+                return a, hits, "🤖 OpenAI LLM Answer", hits[0][1]
             llm_errors.append(a)
     # Extractive fallback: best-matching sentences only — full chunks stay
     # under "Retrieved sources", they are not the answer.
     best = extractive_answer(question, hits)
     if llm_errors:
-        return f"⚠️ LLM unavailable ({llm_errors[0][:200]}). Showing the best-matching passage instead:\n\n{best}", hits, "📄 Extractive Answer (LLM failed)"
-    return best, hits, "📄 Extractive Answer (no LLM key)"
+        return f"⚠️ LLM unavailable ({llm_errors[0][:200]}). Showing the best-matching passage instead:\n\n{best}", hits, "📄 Extractive Answer (LLM failed)", hits[0][1]
+    return best, hits, "📄 Extractive Answer (no LLM key)", hits[0][1]
+
+
+# Feedback logging
+FEEDBACK_DB = BASE / "feedback.db"
+
+def init_feedback_db():
+    """Initialize SQLite database for feedback."""
+    with sqlite3.connect(FEEDBACK_DB) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT,
+                question TEXT,
+                answer TEXT,
+                rating INTEGER,
+                confidence REAL,
+                sources TEXT
+            )
+        """)
+        conn.commit()
+
+
+def log_feedback(question: str, answer: str, rating: int, confidence: float, sources: list):
+    """Log user feedback to SQLite."""
+    init_feedback_db()
+    sources_json = json.dumps(sources)
+    with sqlite3.connect(FEEDBACK_DB) as conn:
+        conn.execute(
+            "INSERT INTO feedback (timestamp, question, answer, rating, confidence, sources) VALUES (?, ?, ?, ?, ?, ?)",
+            (datetime.now().isoformat(), question, answer, rating, confidence, sources_json)
+        )
+        conn.commit()
+
+
+def get_feedback_stats():
+    """Get feedback statistics."""
+    init_feedback_db()
+    with sqlite3.connect(FEEDBACK_DB) as conn:
+        cursor = conn.execute("SELECT COUNT(*), AVG(rating) FROM feedback")
+        row = cursor.fetchone()
+        return {"total": row[0] or 0, "avg_rating": row[1] or 0}
 
 
 @st.cache_resource
@@ -367,15 +421,227 @@ def load_resources():
 
     missing = [p for p in (index_path, chunks_path, bm25_path) if not p.exists()]
     if missing:
-        return None, None, None, None, None, missing, None
+        return None, None, None, None, None, None, missing, None
 
     model = SentenceTransformer(EMBED_MODEL)
     cross_encoder = CrossEncoder(RERANK_MODEL)
     index = faiss.read_index(str(index_path))
-    chunks = json.loads(chunks_path.read_text(encoding="utf-8"))["chunks"]
+    data = json.loads(chunks_path.read_text(encoding="utf-8"))
+    chunks = data["chunks"]
+    meta = data.get("meta", [])
     with open(bm25_path, "rb") as fh:
         bm25 = pickle.load(fh)
-    return model, cross_encoder, index, chunks, bm25, None, index_path
+    return model, cross_encoder, index, chunks, meta, bm25, None, index_path
+
+
+def format_sources(hits, meta):
+    """Format source information for display."""
+    sources = []
+    for i, (chunk, score, idx) in enumerate(hits):
+        m = meta[idx] if idx < len(meta) else {}
+        source = m.get("source", "Unknown")
+        chapter = m.get("chapter", "")
+        verse = m.get("verse", "")
+        url = m.get("url", "")
+        
+        source_str = f"{source}"
+        if chapter:
+            source_str += f" — {chapter}"
+        if verse:
+            source_str += f", Verse {verse}"
+        
+        sources.append({
+            "index": i + 1,
+            "source": source_str,
+            "url": url,
+            "score": score,
+            "preview": chunk[:300] + ("..." if len(chunk) > 300 else "")
+        })
+    return sources
+
+
+def run_retrieval_eval(model, index, chunks, k=4):
+    """Run retrieval evaluation on the eval dataset."""
+    import json
+    eval_file = BASE / "eval" / "data.jsonl"
+    if not eval_file.exists():
+        return None
+    
+    rows = [json.loads(l) for l in eval_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+    hits = 0
+    results = []
+    
+    progress_bar = st.progress(0)
+    status_text = st.empty()
+    
+    for i, r in enumerate(rows):
+        q_emb = model.encode([r["question"]], convert_to_numpy=True,
+                             normalize_embeddings=True)
+        _, ids = index.search(q_emb.astype("float32"), k)
+        top = " ".join(chunks[idx] for idx in ids[0]).lower()
+        ok = any(a.lower() in top for a in r["answer_contains"])
+        hits += ok
+        results.append({
+            "question": r["question"],
+            "expected": r["answer_contains"],
+            "hit": ok,
+            "retrieved_ids": ids[0].tolist()
+        })
+        progress_bar.progress((i + 1) / len(rows))
+        status_text.text(f"Evaluating {i+1}/{len(rows)}: {r['question'][:50]}...")
+    
+    progress_bar.empty()
+    status_text.empty()
+    
+    return {
+        "hit_rate": hits / len(rows) if rows else 0,
+        "total": len(rows),
+        "hits": hits,
+        "results": results
+    }
+
+
+def render_evaluation_dashboard(model, index, chunks, meta, cross_encoder, bm25):
+    """Render the evaluation dashboard."""
+    st.title("📊 Evaluation Dashboard")
+    st.caption("Measure retrieval accuracy and answer quality on the test dataset.")
+    
+    # Load eval data
+    eval_file = BASE / "eval" / "data.jsonl"
+    if not eval_file.exists():
+        st.error("Evaluation dataset not found at `eval/data.jsonl`")
+        return
+    
+    rows = [json.loads(l) for l in eval_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+    st.metric("Test Questions", len(rows))
+    
+    # Run evaluation
+    if st.button("🔍 Run Retrieval Evaluation", type="primary"):
+        with st.spinner("Running evaluation..."):
+            results = run_retrieval_eval(model, index, chunks, k=4)
+        
+        if results:
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("Retrieval Hit Rate", f"{results['hit_rate']:.0%}")
+            with col2:
+                st.metric("Hits", results['hits'])
+            with col3:
+                st.metric("Total Questions", results['total'])
+            
+            # Detailed results
+            st.subheader("Detailed Results")
+            for r in results['results']:
+                icon = "✅" if r['hit'] else "❌"
+                with st.expander(f"{icon} {r['question']}", expanded=r['hit']):
+                    st.write(f"**Expected contains:** {', '.join(r['expected'])}")
+                    st.write(f"**Hit:** {'Yes' if r['hit'] else 'No'}")
+                    if r['retrieved_ids']:
+                        st.write("**Retrieved chunk IDs:**", r['retrieved_ids'])
+    
+    # Answer quality evaluation (manual)
+    st.divider()
+    st.subheader("Answer Quality Evaluation")
+    st.info("Run the evaluation above first, then manually rate answer quality for each question.")
+    
+    if "eval_results" not in st.session_state:
+        st.session_state.eval_results = None
+    
+    if st.button("🤖 Generate Answers for All Questions"):
+        with st.spinner("Generating answers..."):
+            eval_results = []
+            progress_bar = st.progress(0)
+            for i, r in enumerate(rows):
+                q = r["question"]
+                ans, hits, label, confidence = answer(
+                    q, model, index, bm25, chunks, meta, cross_encoder,
+                    k=4, threshold=0.05, use_llm=False,
+                    history=None,
+                )
+                eval_results.append({
+                    "question": q,
+                    "answer": ans,
+                    "confidence": confidence,
+                    "expected": r["answer_contains"],
+                    "retrieval_hit": any(a.lower() in " ".join(h[0] for h in hits).lower() for a in r["answer_contains"])
+                })
+                progress_bar.progress((i + 1) / len(rows))
+            progress_bar.empty()
+            st.session_state.eval_results = eval_results
+        st.success("Answers generated!")
+    
+    if st.session_state.eval_results:
+        st.write("Rate each answer (1-5):")
+        for i, r in enumerate(st.session_state.eval_results):
+            with st.expander(f"Q{i+1}: {r['question']}", expanded=False):
+                st.write(f"**Answer:** {r['answer']}")
+                st.write(f"**Confidence:** {r['confidence']:.0%}")
+                st.write(f"**Retrieval Hit:** {'✅' if r['retrieval_hit'] else '❌'}")
+                st.write(f"**Expected contains:** {', '.join(r['expected'])}")
+                rating = st.slider("Quality Rating (1-5)", 1, 5, 3, key=f"rating_{i}")
+                r["quality_rating"] = rating
+        
+        if st.button("💾 Save Quality Ratings"):
+            # Calculate average quality
+            avg_quality = sum(r.get("quality_rating", 3) for r in st.session_state.eval_results) / len(st.session_state.eval_results)
+            st.success(f"Average quality rating: {avg_quality:.1f}/5")
+
+
+def render_feedback_log():
+    """Render the feedback log page."""
+    st.title("📝 Feedback Log")
+    st.caption("View all user feedback submitted via the chat interface.")
+    
+    init_feedback_db()
+    with sqlite3.connect(FEEDBACK_DB) as conn:
+        cursor = conn.execute("""
+            SELECT id, timestamp, question, answer, rating, confidence, sources
+            FROM feedback ORDER BY id DESC
+        """)
+        rows = cursor.fetchall()
+    
+    if not rows:
+        st.info("No feedback recorded yet. Use the 👍/👎 buttons in the chat to submit feedback.")
+        return
+    
+    st.metric("Total Feedback", len(rows))
+    avg_rating = sum(r[4] for r in rows) / len(rows)
+    st.metric("Average Rating", f"{avg_rating:.1f}/5" if avg_rating else "N/A")
+    
+    # Filter options
+    col1, col2 = st.columns(2)
+    with col1:
+        filter_rating = st.selectbox("Filter by rating", ["All", "👍 Helpful (1)", "👎 Not helpful (0)"])
+    with col2:
+        search = st.text_input("Search questions", placeholder="Type to filter...")
+    
+    filtered_rows = rows
+    if filter_rating == "👍 Helpful (1)":
+        filtered_rows = [r for r in rows if r[4] == 1]
+    elif filter_rating == "👎 Not helpful (0)":
+        filtered_rows = [r for r in rows if r[4] == 0]
+    
+    if search:
+        filtered_rows = [r for r in filtered_rows if search.lower() in r[2].lower()]
+    
+    for row in filtered_rows:
+        fb_id, timestamp, question, answer, rating, confidence, sources_json = row
+        rating_label = "👍 Helpful" if rating == 1 else "👎 Not helpful"
+        
+        with st.expander(f"{rating_label} | {timestamp[:19]} | {question[:60]}..."):
+            st.write(f"**Question:** {question}")
+            st.write(f"**Answer:** {answer[:500]}{'...' if len(answer) > 500 else ''}")
+            st.write(f"**Rating:** {rating_label}")
+            st.write(f"**Confidence:** {confidence:.0%}")
+            
+            if sources_json:
+                try:
+                    sources = json.loads(sources_json)
+                    st.write("**Sources:**")
+                    for s in sources:
+                        st.write(f"  - [{s['index']}] {s['source']} (score {s['score']:.3f})")
+                except:
+                    pass
 
 
 def main():
@@ -403,6 +669,23 @@ def main():
         font-size: 1.1rem;
     }
     .stExpander { margin-top: 1rem; border: 1px solid #e0e0e0; border-radius: 0.75rem; }
+    .confidence-badge {
+        display: inline-block;
+        padding: 0.25rem 0.75rem;
+        border-radius: 1rem;
+        font-size: 0.85rem;
+        font-weight: 500;
+        margin-left: 0.5rem;
+    }
+    .confidence-high { background-color: #e8f5e9; color: #2e7d32; }
+    .confidence-medium { background-color: #fff3e0; color: #e65100; }
+    .confidence-low { background-color: #fce4ec; color: #c62828; }
+    .source-link {
+        color: #1a73e8;
+        text-decoration: none;
+        font-weight: 500;
+    }
+    .source-link:hover { text-decoration: underline; }
     </style>
     """, unsafe_allow_html=True)
 
@@ -446,7 +729,7 @@ def main():
         st.sidebar.warning("Add OPENAI_API_KEY or GROQ_API_KEY to Streamlit secrets for LLM answers.")
         use_llm = False
 
-    model, cross_encoder, index, chunks, bm25, missing, index_path = load_resources()
+    model, cross_encoder, index, chunks, meta, bm25, missing, index_path = load_resources()
 
     if missing:
         st.error("Index not found. Build it from your raw documents:")
@@ -468,6 +751,13 @@ def main():
 
     st.sidebar.success(f"Loaded {len(chunks)} document chunks")
     st.sidebar.divider()
+    
+    # Feedback stats
+    stats = get_feedback_stats()
+    if stats["total"] > 0:
+        st.sidebar.metric("Feedback received", stats["total"])
+        st.sidebar.metric("Avg rating", f"{stats['avg_rating']:.1f}/5")
+    
     if st.sidebar.button("🗑️ Clear chat"):
         st.session_state.messages = []
         st.rerun()
@@ -502,6 +792,16 @@ def main():
             "to a different app, not saved, or the TOML failed to parse."
         )
 
+    # Navigation
+    page = st.sidebar.radio("Navigation", ["💬 Chat", "📊 Evaluation", "📝 Feedback Log"])
+
+    if page == "📊 Evaluation":
+        render_evaluation_dashboard(model, index, chunks, meta, cross_encoder, bm25)
+        return
+    elif page == "📝 Feedback Log":
+        render_feedback_log()
+        return
+
     # Initialize chat history
     if "messages" not in st.session_state:
         st.session_state.messages = []
@@ -521,27 +821,70 @@ def main():
         # Assistant response
         with st.chat_message("assistant"):
             with st.spinner("Retrieving …"):
-                ans, hits, label = answer(
-                    q, model, index, bm25, chunks, cross_encoder,
+                # Build history from session state (last 3 exchanges)
+                history = []
+                for i in range(0, len(st.session_state.messages) - 1, 2):
+                    if i + 1 < len(st.session_state.messages):
+                        history.append({
+                            "q": st.session_state.messages[i]["content"],
+                            "a": st.session_state.messages[i + 1]["content"]
+                        })
+                
+                ans, hits, label, confidence = answer(
+                    q, model, index, bm25, chunks, meta, cross_encoder,
                     k=4, threshold=0.05, use_llm=use_llm,
                     openai_key=openai_key,
                     groq_key=groq_key,
                     groq_models=groq_models,
+                    history=history[-3:] if history else None,
                 )
+
+            # Confidence badge
+            if confidence >= 0.5:
+                conf_class = "confidence-high"
+                conf_label = "High confidence"
+            elif confidence >= 0.25:
+                conf_class = "confidence-medium"
+                conf_label = "Medium confidence"
+            else:
+                conf_class = "confidence-low"
+                conf_label = "Low confidence"
 
             # Answer box (prominent)
             st.markdown('<div class="answer-box">', unsafe_allow_html=True)
-            st.markdown(f'<div class="answer-title">{label}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="answer-title">{label} <span class="confidence-badge {conf_class}">{conf_label} ({confidence:.0%})</span></div>', unsafe_allow_html=True)
             st.markdown(ans)
             st.markdown('</div>', unsafe_allow_html=True)
 
-            # Collapsed retrieved chunks
+            # Sources with citations
             if hits:
+                sources = format_sources(hits, meta)
                 with st.expander("📄 Retrieved sources", expanded=False):
-                    for i, (c, s) in enumerate(hits):
-                        safe = c.encode("ascii", errors="ignore").decode("ascii")
-                        st.markdown(f"**[{i+1}]** (score {s:.3f})")
-                        st.write(safe[:400] + ("..." if len(safe) > 400 else ""))
+                    for src in sources:
+                        col1, col2 = st.columns([4, 1])
+                        with col1:
+                            st.markdown(f"**[{src['index']}]** {src['source']} (score {src['score']:.3f})")
+                            if src['url']:
+                                st.markdown(f'<a href="{src["url"]}" target="_blank" class="source-link">🔗 View original text</a>', unsafe_allow_html=True)
+                            st.write(src['preview'])
+                        with col2:
+                            pass  # Placeholder for future use
+
+            # Feedback buttons
+            st.markdown("---")
+            col1, col2, col3 = st.columns([1, 1, 6])
+            with col1:
+                if st.button("👍 Helpful", key=f"helpful_{len(st.session_state.messages)}"):
+                    sources_data = format_sources(hits, meta) if hits else []
+                    log_feedback(q, ans, 1, confidence, sources_data)
+                    st.toast("Thanks for your feedback! 👍")
+                    st.rerun()
+            with col2:
+                if st.button("👎 Not helpful", key=f"not_helpful_{len(st.session_state.messages)}"):
+                    sources_data = format_sources(hits, meta) if hits else []
+                    log_feedback(q, ans, 0, confidence, sources_data)
+                    st.toast("Thanks for your feedback! We'll improve. 👎")
+                    st.rerun()
 
             st.session_state.messages.append({"role": "assistant", "content": f"**{label}**\n\n{ans}"})
 

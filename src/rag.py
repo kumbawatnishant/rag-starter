@@ -107,11 +107,11 @@ def rerank(question: str, hits, cross_encoder, top_k: int = 4):
     # Sigmoid to map logits -> probabilities in [0, 1]
     probs = [1.0 / (1.0 + math.exp(-float(s))) for s in ce_scores]
     reranked = sorted(zip(hits, probs), key=lambda x: x[1], reverse=True)
-    return [(c, p) for (c, _, _), p in reranked[:top_k]]
+    return [(c, p, idx) for (c, _, idx), p in reranked[:top_k]]
 
 
 def build_prompt(question: str, hits, history: list | None = None) -> str:
-    context = "\n\n".join(f"[{i+1}] {c}" for i, (c, _) in enumerate(hits))
+    context = "\n\n".join(f"[{i+1}] {c}" for i, (c, _, _) in enumerate(hits))
 
     history_text = ""
     if history:
@@ -160,14 +160,14 @@ def has_entity_overlap(question: str, hits) -> bool:
     q_words = q_words - stop
     if not q_words:
         return False  # All stop words — no real entity to match
-    for c, _ in hits:
+    for c, _, _ in hits:
         c_words = set(c.lower().split())
         if q_words & c_words:
             return True
     return False
 
 
-def answer(question: str, model, index, bm25, chunks, cross_encoder, use_llm: bool = True,
+def answer(question: str, model, index, bm25, chunks, meta, cross_encoder, use_llm: bool = True,
            k: int = 4, threshold: float = 0.05, history: list | None = None):
     # Normalize + expand the question before retrieval
     norm_q = normalize_query(question)
@@ -178,9 +178,13 @@ def answer(question: str, model, index, bm25, chunks, cross_encoder, use_llm: bo
     # Stage 2: rerank with cross-encoder for better precision
     hits = rerank(exp_q, candidates, cross_encoder, top_k=k)
     print("\n--- Reranked (top {} of 20 hybrid) ---".format(k))
-    for i, (c, s) in enumerate(hits):
+    for i, (c, s, idx) in enumerate(hits):
         safe = c.encode("ascii", errors="ignore").decode("ascii")
-        print(f"[{i+1}] (prob {s:.3f}) {safe[:120]}...")
+        m = meta[idx] if idx < len(meta) else {}
+        source = m.get("source", "Unknown")
+        chapter = m.get("chapter", "")
+        verse = m.get("verse", "")
+        print(f"[{i+1}] (prob {s:.3f}) [{source} {chapter} {verse}] {safe[:100]}...")
 
     # Threshold check AFTER reranking.
     # Cross-encoder scores are NOT calibrated probabilities.
@@ -188,19 +192,19 @@ def answer(question: str, model, index, bm25, chunks, cross_encoder, use_llm: bo
     # Also check entity overlap so relevant-but-low-score answers still pass.
     if not hits:
         return ("I don't have enough information about that in my knowledge base. "
-                "Try asking about topics covered in my documents.")
+                "Try asking about topics covered in my documents."), [], 0.0
     if hits[0][1] < threshold and not has_entity_overlap(question, hits):
         return ("I don't have enough information about that in my knowledge base. "
-                "Try asking about topics covered in my documents.")
+                "Try asking about topics covered in my documents."), [], hits[0][1] if hits else 0.0
 
     prompt = build_prompt(question, hits, history=history)
     if use_llm:
         a = ask_ollama(prompt)
         if a:
-            return a
+            return a, hits, hits[0][1]
         print("(Ollama not reachable - falling back to extractive answer. "
               "Install Ollama and run: ollama pull", OLLAMA_MODEL, ")")
-    return extractive_fallback(question, hits)
+    return extractive_fallback(question, hits), hits, hits[0][1]
 
 
 def main():
@@ -221,7 +225,9 @@ def main():
     model = SentenceTransformer(EMBED_MODEL)
     cross_encoder = CrossEncoder(RERANK_MODEL)
     index = faiss.read_index(str(index_path))
-    chunks = json.loads(chunks_path.read_text(encoding="utf-8"))["chunks"]
+    data = json.loads(chunks_path.read_text(encoding="utf-8"))
+    chunks = data["chunks"]
+    meta = data.get("meta", [])
     if bm25_path.exists():
         with open(bm25_path, "rb") as fh:
             bm25 = pickle.load(fh)
@@ -232,9 +238,11 @@ def main():
 
     if args.q:
         print("\n=== Answer ===")
-        print(answer(args.q, model, index, bm25, chunks, cross_encoder,
+        ans, hits, conf = answer(args.q, model, index, bm25, chunks, meta, cross_encoder,
                      use_llm=not args.no_llm, k=args.k,
-                     threshold=args.threshold, history=history))
+                     threshold=args.threshold, history=history)
+        print(f"Confidence: {conf:.2%}")
+        print(ans)
         return
 
     print("\nRAG ready. Type a question (or 'quit').")
@@ -242,10 +250,11 @@ def main():
         q = input("\nQ> ").strip()
         if q.lower() in ("quit", "exit", ""):
             break
-        a = answer(q, model, index, bm25, chunks, cross_encoder,
+        a, hits, conf = answer(q, model, index, bm25, chunks, meta, cross_encoder,
                    use_llm=not args.no_llm, k=args.k,
                    threshold=args.threshold, history=history)
         print("A>", a)
+        print(f"Confidence: {conf:.2%}")
         history.append({"q": q, "a": a})
 
 

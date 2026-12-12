@@ -3,3 +3,50 @@
 {"question": "What is a vector database used for?", "answer_contains": ["similarity", "semantic"]}
 {"question": "Which embedding model does this project use?", "answer_contains": ["MiniLM"]}
 {"question": "When was the original RAG paper published?", "answer_contains": ["2020"]}
+{"question": "Who is Arjuna in the Bhagavad Gita?", "answer_contains": ["Arjuna", "Pandava", "warrior"]}
+{"question": "What is the main teaching of Chapter 2 of the Bhagavad Gita?", "answer_contains": ["Sankhya Yoga", "immortal soul", "duty"]}
+{"question": "What does Krishna say about the soul in Chapter 2?", "answer_contains": ["eternal", "indestructible", "never born"]}
+{"question": "What is Karma Yoga according to the Bhagavad Gita?", "answer_contains": ["action", "without attachment", "selfless"]}
+{"question": "Who is Krishna in the Bhagavad Gita?", "answer_contains": ["Supreme Personality", "God", "charioteer"]}
+{"question": "What is the battlefield setting of the Bhagavad Gita?", "answer_contains": ["Kurukshetra", "Pandavas", "Kauravas"]}
+{"question": "What does Chapter 1 of the Bhagavad Gita describe?", "answer_contains": ["observing armies", "Arjuna's despair", "family"]}
+{"question": "Who is Dhritarashtra?", "answer_contains": ["blind king", "Kauravas father"]}
+{"question": "What is the significance of Sanjaya's vision?", "answer_contains": ["divine sight", "narrator", "battlefield"]}
+{"question": "What are the three gunas mentioned in the Bhagavad Gita?", "answer_contains": ["sattva", "rajas", "tamas"]}
+{"question": "What does Krishna say about renunciation in Chapter 5?", "answer_contains": ["karma-sannyasa", "renunciation of action", "knowledge"]}
+{"question": "Who is Yudhishthira?", "answer_contains": ["eldest Pandava", "Dharma", "truthful"]}
+{"question": "Who is Bhima?", "answer_contains": ["strong", "Pandava", "Vayu"]}
+{"question": "Who are Nakula and Sahadeva?", "answer_contains": ["twin Pandavas", "Ashwini Kumaras", "handsome"]}
+{"question": "What is the relationship between Karna and Kunti?", "answer_contains": ["mother", "abandoned", "Sun god"]}
+{"question": "Who is Duryodhana?", "answer_contains": ["eldest Kaurava", "enemy", "jealous"]}
+{"question": "What is the role of Bhishma in the Mahabharata?", "answer_contains": ["grandfather", "vow", "commander"]}
+{"question": "Who is Drona?", "answer_contains": ["teacher", "archery", "Kauravas Pandavas"]}
+{"question": "What is the significance of the dice game in the Mahabharata?", "answer_contains": ["exile", "Draupadi", "cheating"]}
+{"question": "Who is Draupadi?", "answer_contains": ["wife of Pandavas", "fire-born", "humiliation"]}
+{"question": "What happens in the Rajasuya Yajna?", "answer_contains": ["Yudhishthira", "emperor", "Shishupala"]}
+{"question": "Who is Shishupala?", "answer_contains": ["cousin", "Krishna", "killed"]}
+{"question": "What is the Pandavas' exile period?", "answer_contains": ["13 years", "12 years forest", "1 year incognito"]}
+{"question": "Who is Abhimanyu?", "answer_contains": ["Arjuna's son", "chakravyuha", "killed"]}
+{"question": "What is the significance of Krishna's Vishvarupa?", "answer_contains": ["universal form", "Chapter 11", "Arjuna"]}
+{"question": "Who is Rama in the Ramayana?", "answer_contains": ["prince", "Ayodhya", "Vishnu avatar"]}
+{"question": "Who is Sita?", "answer_contains": ["Rama's wife", "daughter of Earth", "abducted"]}
+{"question": "Who is Ravana?", "answer_contains": ["demon king", "Lanka", "ten heads"]}
+{"question": "Who is Hanuman?", "answer_contains": ["monkey god", "devotee", "Rama"]}
+{"question": "What is the significance of the bridge to Lanka?", "answer_contains": ["Rama Setu", "monkeys", "cross ocean"]}
+{"question": "Who is Lakshmana?", "answer_contains": ["Rama's brother", "devoted", "Shesha"]}
+{"question": "Who is Bharata?", "answer_contains": ["Rama's brother", "refused throne", "sandals"]}
+{"question": "What is the Agni Pariksha?", "answer_contains": ["fire test", "Sita", "purity"]}
+{"question": "Who is Valmiki?", "answer_contains": ["author", "Ramayana", "sage"]}
+{"question": "What are the four goals of human life in Hindu philosophy?", "answer_contains": ["dharma", "artha", "kama", "moksha"]}
+{"question": "What is moksha according to the Bhagavad Gita?", "answer_contains": ["liberation", "freedom from birth", "union with God"]}
+{"question": "What is the difference between Jnana Yoga and Bhakti Yoga?", "answer_contains": ["knowledge", "devotion", "path"]}
+{"question": "What does Krishna say about death in Chapter 2?", "answer_contains": ["certain for born", "certain for dead", "grieve not"]}
+{"question": "What is the concept of avatar in the Bhagavad Gita?", "answer_contains": ["descent", "protect dharma", "yuge yuge"]}
+{"question": "Who is Uddhava?", "answer_contains": ["Krishna's friend", "cousin", "Bhagavata"]}
+{"question": "What is the significance of Govardhana Hill?", "answer_contains": ["Krishna lifted", "Indra", "rain"]}
+{"question": "Who are the Pandavas' fathers?", "answer_contains": ["Yama", "Vayu", "Indra", "Ashwini"]}
+{"question": "What is the curse on Karna?", "answer_contains": ["forget mantra", "wheel stuck", "Parashurama"]}
+{"question": "What is the significance of the Bhagavad Gita's 18 chapters?", "answer_contains": ["Mahabharata", "Gitopadesha", "Yoga"]}
+{"question": "What does Krishna say about surrender in Chapter 18?", "answer_contains": ["sarva dharman", "parityajya", "mam ekam"]}
+{"question": "Who is Vidura in the Mahabharata?", "answer_contains": ["wise", "half-brother", "dharma"]}
+{"question": "What is the significance of the Ashvamedha Yajna?", "answer_contains": ["horse sacrifice", "Yudhishthira", "emperor"]}
