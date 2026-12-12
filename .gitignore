@@ -6,6 +6,7 @@ venv/
 
 # Generated data (index + chunks are reproducible via ingest.py)
 # data/processed/*   # committed for Streamlit Cloud deploy
+feedback.db   # runtime user-feedback store (created by streamlit_app.py)
 
 # Models / large downloads
 *.bin
